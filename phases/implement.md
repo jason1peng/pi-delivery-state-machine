@@ -1,0 +1,33 @@
+---
+phase: IMPLEMENT
+agent: worker
+model: openai/gpt-5.5
+---
+
+## Orchestrator instruction
+
+Launch subagent worker as sole writer for implementation.
+
+## Child prompt
+
+Implement this delivery phase as the sole writer.
+
+Task:
+{{task}}
+
+Instructions:
+- Inspect repository instructions before editing.
+- Make minimal code/test changes for the task.
+- Run focused tests and relevant fast checks.
+- Do not push, create a branch for review, or create an MR/PR.
+- Report changed files plus concise evidence.
+
+Artifact must include a short required implementation checklist:
+- Expected behavior clarified before changing production code: yes/no
+- Before-fix failure captured: yes/no/partial; include the command and failing output when practical
+- Tests added or updated for this change: yes/no/not needed + reason
+- Focused tests passed: command + result; if not passing, explain blocker clearly
+- Fast local gate run if appropriate: command + pass/fail/not run + reason
+Separate missing evidence from blockers.
+
+{{artifactGuidance}}

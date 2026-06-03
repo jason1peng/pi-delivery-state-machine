@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { PHASE_CONFIG, type RunnablePhase } from "./phase-config";
 
 type Phase =
 	| "IDLE"
@@ -26,8 +27,7 @@ type Verdict =
 	| "FAIL"
 	| "INCONCLUSIVE"
 	| "DONE"
-	| "MR_CREATED"
-	| "NO_OP";
+	| "MR_CREATED";
 
 type Decision = "repair" | "stop" | "accept_risk" | "continue" | "defer";
 type IssueSource = "verify" | "review" | "final_verify" | "final_review" | "close";
@@ -68,6 +68,18 @@ interface DeliveryState {
 	updatedAt: number;
 }
 
+interface NextAction {
+	phase: Phase;
+	agent?: string;
+	model?: string;
+	thinking?: string;
+	context?: string;
+	prompt: string;
+	childPrompt: string;
+	orchestratorInstruction: string;
+	reportInstruction?: string;
+}
+
 const START_PARAMS = Type.Object({
 	task: Type.String({ description: "User task, bug, issue URL, or requirement to deliver" }),
 	maxRepairRounds: Type.Optional(Type.Number({ description: "Maximum repair loops before stopping for parent decision" })),
@@ -86,7 +98,7 @@ const REPORT_PARAMS = Type.Object({
 		"RETRO",
 	] as const),
 	verdict: Type.Optional(
-		StringEnum(["PASS", "PASS_WITH_NON_BLOCKING_NOTES", "FAIL", "INCONCLUSIVE", "DONE", "MR_CREATED", "NO_OP"] as const),
+		StringEnum(["PASS", "PASS_WITH_NON_BLOCKING_NOTES", "FAIL", "INCONCLUSIVE", "DONE", "MR_CREATED"] as const),
 	),
 	summary: Type.String({ description: "Concise evidence-backed report from the completed state" }),
 	artifact: Type.Optional(Type.String({ description: "Artifact path, MR URL, or saved output reference" })),
@@ -153,48 +165,8 @@ function createArtifactDir(_cwd: string, task: string): string {
 
 function artifactGuidance(state: DeliveryState): string {
 	if (!state.artifactDir) return "";
-	return ` User-scope artifact directory for this delivery run: ${state.artifactDir}. Parent/orchestrator should pass subagent output paths under this directory, e.g. 01-implementation.md, 02-verification.md, 03-review.md, 04-final-verification.md, 05-final-review.md, 06-close.md, 07-retro.md. Keep artifacts scan-friendly: start with verdict/result, then required checklist, blockers, non-blocking notes, and concise evidence.`;
+	return `\n\nArtifact guidance:\n- User-scope artifact directory for this delivery run: ${state.artifactDir}.\n- Save or report the artifact path under this directory, e.g. 01-implementation.md, 02-verification.md, 03-review.md, 04-final-verification.md, 05-final-review.md, 06-close.md, 07-retro.md.\n- Keep artifacts scan-friendly: start with verdict/result, then required checklist, blockers, non-blocking notes, and concise evidence.`;
 }
-
-const IMPLEMENTATION_CHECKLIST = `Artifact must include a short required implementation checklist:
-- Behavior spec written before production edits: yes/no
-- Red-state evidence captured for each touched layer: yes/no/partial, with command + failing assertion when practical
-- Production changes made after/alongside tests: yes/no
-- Focused tests run: command + pass/fail
-- Fast local gate run if appropriate: command + pass/fail/not run + reason
-Separate missing evidence from blockers.`;
-
-const VERIFICATION_CHECKLIST = `Artifact must include a short required verification checklist:
-- Diff inspected: yes/no
-- Independent focused checks run: command + pass/fail
-- Source-only audit/grep done when relevant: yes/no/not applicable; prefer git grep or exclude build/node_modules/reports/generated output
-- Behavior verified against requirements: yes/no
-- Blockers: list or none
-- Non-blocking notes: list or none`;
-
-const REVIEW_CHECKLIST = `Artifact must include a short required review checklist:
-- Requirements matched by code/tests: yes/no
-- Test quality sufficient: yes/no/partial
-- For destructive delete/cleanup/filter changes, preservation sentinel checked: yes/no/not applicable
-- Blockers: list or none
-- Non-blocking notes: list or none`;
-
-const CLOSE_READINESS_CHECKLIST = `Before close, produce a close-readiness checklist:
-- Local fast verification passed after the final code change: yes/no, command + result
-- Code changed after that verification: yes/no
-- Smoke test handled for UI/API-visible changes: run/skipped/not applicable + reason
-- Review/verification blockers unresolved: yes/no
-- Worktree clean before/after commit: yes/no
-- Branch pushed and MR/PR created when applicable: yes/no/link
-- Remote CI status: informational only; do not wait for CI unless the user explicitly asks. If running, write "running, not waited for by design because local verification passed".`;
-
-const RETRO_CHECKLIST = `Write the retrospective for quick human scanning:
-- Outcome: one paragraph
-- Blockers missed: list or none
-- Non-blocking improvements: prioritized list
-- Delivery-extension/process improvements: separate from repo/code improvements
-- Doubts/open questions: explicit list
-- Recommended next changes: concrete, small, and ordered`;
 
 function isPass(verdict?: Verdict): boolean {
 	return verdict === "PASS" || verdict === "PASS_WITH_NON_BLOCKING_NOTES" || verdict === "DONE" || verdict === "MR_CREATED";
@@ -241,28 +213,35 @@ function addHistory(state: DeliveryState, entry: Omit<HistoryEntry, "timestamp">
 	state.updatedAt = Date.now();
 }
 
-function nextPrompt(state: DeliveryState): string {
-	const task = state.task ?? "<missing task>";
-	const artifacts = artifactGuidance(state);
+function isRunnablePhase(phase: Phase): phase is RunnablePhase {
+	return phase in PHASE_CONFIG;
+}
+
+function phasePromptContext(state: DeliveryState) {
+	return {
+		task: state.task ?? "<missing task>",
+		artifactGuidance: artifactGuidance(state),
+		verifyRound: state.verifyRound,
+		maxRepairRounds: state.maxRepairRounds,
+		pendingIssueSummary: state.pendingIssue?.summary,
+		pendingIssueSummaryOrVerificationArtifact: state.pendingIssue?.summary ?? "See verification artifact.",
+		pendingIssueSummaryOrReviewArtifact: state.pendingIssue?.summary ?? "See review artifact.",
+	};
+}
+
+const CHILD_PROMPT_FOOTER = `
+
+Common workflow instruction:
+- Return your result and evidence to the parent/orchestrator.
+- Do not call delivery_report; the parent/orchestrator will call delivery_report to advance the workflow after you finish.`;
+
+function reportInstructionForPhase(phase: RunnablePhase): string {
+	const verdictGuidance = phase === "VERIFY" ? " and verdict PASS/FAIL/INCONCLUSIVE" : "";
+	return `After the child completes, parent/orchestrator calls delivery_report with phase ${phase}${verdictGuidance}.`;
+}
+
+function fallbackNextPrompt(state: DeliveryState): string {
 	switch (state.phase) {
-		case "IMPLEMENT":
-			return `Parent/orchestrator: launch subagent worker with model openai/gpt-5.5 to implement as sole writer. Task: ${task}. Instruct the child to inspect repo instructions, make minimal code/test changes, run focused tests and relevant fast checks, not push or create MR, and report changed files plus evidence. ${IMPLEMENTATION_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase IMPLEMENT.${artifacts}`;
-		case "VERIFY":
-			return `Parent/orchestrator: launch fresh-verifier with model openai/gpt-5.5 and thinking low in fresh context. Verify round ${state.verifyRound}/${state.maxRepairRounds}. Instruct the child not to edit source files and to independently verify behavior for: ${task}. For server/API changes run the app and call endpoints when feasible; for frontend use Playwright/browser evidence when feasible; for bugs compare before/after when feasible. ${VERIFICATION_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase VERIFY and verdict PASS/FAIL/INCONCLUSIVE.${artifacts}`;
-		case "REPAIR_VERIFY":
-			return `Parent/orchestrator: launch subagent worker with model openai/gpt-5.5 as sole writer to repair only verifier findings. Original task: ${task}. Pending issue: ${state.pendingIssue?.summary ?? "see verification artifact"}. Instruct the child not to expand scope, not to push/MR, and to run focused checks. ${IMPLEMENTATION_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase REPAIR_VERIFY.${artifacts}`;
-		case "REVIEW":
-			return `Parent/orchestrator: launch the existing reviewer agent to review the current diff. Instruct the child to be read-only, inspect verification evidence and code, and return PASS/PASS_WITH_NON_BLOCKING_NOTES/FAIL with blockers and file refs. Task: ${task}. ${REVIEW_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase REVIEW.${artifacts}`;
-		case "REPAIR_REVIEW":
-			return `Parent/orchestrator: launch subagent worker with model openai/gpt-5.5 as sole writer to fix only review blockers. Original task: ${task}. Pending issue: ${state.pendingIssue?.summary ?? "see review artifact"}. Instruct the child not to expand scope, not to push/MR, and to run focused checks. ${IMPLEMENTATION_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase REPAIR_REVIEW.${artifacts}`;
-		case "FINAL_VERIFY":
-			return `Parent/orchestrator: launch fresh-verifier with model openai/gpt-5.5 and thinking low for final behavioral verification. Instruct the child not to edit source files and to re-run focused checks proving the task still passes after repairs. Task: ${task}. ${VERIFICATION_CHECKLIST} Also state whether code changed since the last full local gate when knowable. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase FINAL_VERIFY.${artifacts}`;
-		case "FINAL_REVIEW":
-			return `Parent/orchestrator: launch the existing reviewer agent for final read-only gate. Instruct the child to verify there are no remaining blockers and evidence is sufficient. Task: ${task}. ${REVIEW_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase FINAL_REVIEW.${artifacts}`;
-		case "CLOSE":
-			return `Parent/orchestrator: launch gitlab-mr-create with thinking low only if final verification passed and final review has no blockers. Instruct the child to inspect repo instructions, run fast CI-equivalent local verification for changed areas after the final code change, commit, push, create MR when applicable, and report MR link/checks. For non-repo or no-diff tasks, instruct the child to close without push/MR. Remote CI does not need to finish before close unless the user explicitly asks. Task: ${task}. ${CLOSE_READINESS_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase CLOSE.${artifacts}`;
-		case "RETRO":
-			return `Parent/orchestrator: launch delegate with thinking high for a read-only retrospective. Instruct the child to analyze implementation, verification, review, close evidence, and recommend skills/prompts/scripts/docs to improve next run. Task: ${task}. ${RETRO_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase RETRO.${artifacts}`;
 		case "WAITING_DECISION":
 			return `Ask the user/parent for a decision on pending ${state.pendingIssue?.source} issue: repair / stop / accept_risk / defer / continue. Then call delivery_decide.`;
 		case "DONE":
@@ -274,23 +253,50 @@ function nextPrompt(state: DeliveryState): string {
 	}
 }
 
-function nextAction(state: DeliveryState) {
-	const phaseToAgent: Partial<Record<Phase, string>> = {
-		IMPLEMENT: "worker",
-		VERIFY: "fresh-verifier",
-		REPAIR_VERIFY: "worker",
-		REVIEW: "reviewer",
-		REPAIR_REVIEW: "worker",
-		FINAL_VERIFY: "fresh-verifier",
-		FINAL_REVIEW: "reviewer",
-		CLOSE: "gitlab-mr-create",
-		RETRO: "delegate",
-	};
+function nextAction(state: DeliveryState): NextAction {
+	if (!isRunnablePhase(state.phase)) {
+		const prompt = fallbackNextPrompt(state);
+		return {
+			phase: state.phase,
+			prompt,
+			childPrompt: prompt,
+			orchestratorInstruction: prompt,
+		};
+	}
+
+	const config = PHASE_CONFIG[state.phase];
+	const context = phasePromptContext(state);
+	const childPrompt = `${config.childPrompt(context)}${CHILD_PROMPT_FOOTER}`;
+	const orchestratorInstruction = config.orchestratorInstruction(context);
+	const reportInstruction = reportInstructionForPhase(state.phase);
 	return {
 		phase: state.phase,
-		agent: phaseToAgent[state.phase],
-		prompt: nextPrompt(state),
+		agent: config.agent,
+		model: config.model,
+		thinking: config.thinking,
+		context: config.context,
+		prompt: childPrompt,
+		childPrompt,
+		orchestratorInstruction,
+		reportInstruction,
 	};
+}
+
+function formatNextAction(state: DeliveryState): string {
+	const action = nextAction(state);
+	if (!isRunnablePhase(state.phase)) return action.orchestratorInstruction;
+	const launch = [
+		`agent=${action.agent}`,
+		action.model ? `model=${action.model}` : undefined,
+		action.thinking ? `thinking=${action.thinking}` : undefined,
+		action.context ? `context=${action.context}` : undefined,
+	].filter(Boolean).join(", ");
+	return [
+		`orchestrator: ${action.orchestratorInstruction}`,
+		`launch: ${launch}`,
+		`childPrompt:\n${action.childPrompt}`,
+		`parentReport: ${action.reportInstruction}`,
+	].join("\n");
 }
 
 function transitionAfterReport(state: DeliveryState, params: { phase: Phase; verdict?: Verdict; summary: string; artifact?: string; recommendedDecision?: Decision }) {
@@ -401,7 +407,7 @@ function transitionAfterReport(state: DeliveryState, params: { phase: Phase; ver
 	}
 
 	if (params.phase === "CLOSE") {
-		if (params.verdict === "MR_CREATED" || params.verdict === "DONE" || params.verdict === "PASS") {
+		if (isPass(params.verdict)) {
 			state.phase = "RETRO";
 			return;
 		}
@@ -513,7 +519,7 @@ function formatState(state: DeliveryState): string {
 		lines.push(`recommended: ${state.pendingIssue.recommendedDecision ?? "<none>"}`);
 	}
 	if (state.acceptedRisks.length) lines.push(`accepted risks: ${state.acceptedRisks.length}`);
-	lines.push(`next: ${nextPrompt(state)}`);
+	lines.push(`next:\n${formatNextAction(state)}`);
 	return lines.join("\n");
 }
 
@@ -584,7 +590,7 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 			persist();
 			updateUi(ctx, state);
 			pi.setSessionName(`deliver: ${truncate(task, 50)}`);
-			pi.sendUserMessage(`Run the delivery state machine for this task:\n\n${task}\n\nUser-scope artifact directory for this run: ${state.artifactDir}\n\nUse the delivery_* tools as the source of truth. Start by calling delivery_status, then delivery_next. For each returned phase, launch the requested subagent with the prompt from delivery_next and save phase artifacts under the artifact directory. After each child finishes, call delivery_report with its verdict, evidence summary, and artifact reference. If delivery_next says WAITING_DECISION, ask me for a decision or use delivery_decide only when I already gave one. Do not push or create an MR until delivery_next reaches CLOSE.`);
+			pi.sendUserMessage(`Run the delivery state machine for this task:\n\n${task}\n\nUser-scope artifact directory for this run: ${state.artifactDir}\n\nUse the delivery_* tools as the source of truth. Start by calling delivery_status, then delivery_next. For each returned phase, launch the requested subagent using details.next.agent/model/thinking/context and pass only details.next.childPrompt (also mirrored as details.next.prompt for compatibility) to the child. Save phase artifacts under the artifact directory. After each child finishes, call delivery_report with its verdict, evidence summary, and artifact reference. If delivery_next says WAITING_DECISION, ask me for a decision or use delivery_decide only when I already gave one. Do not push or create an MR until delivery_next reaches CLOSE.`);
 		},
 	});
 
@@ -614,6 +620,7 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 		promptGuidelines: [
 			"Use delivery_start when the user asks to deliver a task through the state-machine workflow.",
 			"After delivery_start, use delivery_next before launching each subagent and delivery_report after each subagent returns.",
+			"Pass only details.next.childPrompt to subagents; parent-only launch/report instructions stay with the orchestrator.",
 		],
 		parameters: START_PARAMS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -635,10 +642,12 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "delivery_next",
 		label: "Delivery Next",
-		description: "Get the next state-machine action and exact orchestration instruction.",
+		description: "Get the next state-machine action, launch settings, and child prompt.",
 		promptSnippet: "Return the next required delivery state-machine action",
 		promptGuidelines: [
 			"Use delivery_next before launching any delivery workflow subagent.",
+			"Launch the returned agent/model/thinking/context and pass only details.next.childPrompt to the subagent.",
+			"Keep details.next.orchestratorInstruction and details.next.reportInstruction for the parent/orchestrator.",
 			"Follow delivery_next exactly; do not skip verification/review/close gates.",
 		],
 		parameters: EMPTY_PARAMS,

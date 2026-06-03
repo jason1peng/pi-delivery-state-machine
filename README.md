@@ -11,7 +11,7 @@ Pi extension for parent-controlled delivery orchestration.
 ## Tools
 
 - `delivery_start` — start from an agent turn.
-- `delivery_next` — get the next required state/action and subagent prompt.
+- `delivery_next` — get the next required state/action, launch settings, and subagent prompt.
 - `delivery_report` — report a completed phase and advance the state machine.
 - `delivery_decide` — apply a parent/user decision for a pending blocker.
 - `delivery_status` — inspect state.
@@ -40,6 +40,40 @@ While an active delivery is not in `CLOSE`/`RETRO`/`DONE`, the extension blocks 
 - `gh pr create`
 
 ## Artifact checklists
+
+Delivery state-machine tools are hardcoded in `index.ts` and are intended for the parent/orchestrator session:
+
+- `delivery_start`
+- `delivery_next`
+- `delivery_report`
+- `delivery_decide`
+- `delivery_status`
+- `delivery_reset`
+
+Phase setup lives in `phases/*.md`, similar to pi agent-style config files. Each runnable phase markdown file defines its subagent name, optional model/thinking/context settings, parent orchestration instruction, and child prompt. `phase-config.ts` only loads and renders those files. Common child workflow instructions, such as returning results to the parent and not calling `delivery_report`, are appended centrally from `index.ts`. Parent `delivery_report` instructions are hardcoded state-machine behavior in `index.ts`.
+
+Phase files do not configure subagent tools. Subagent tool availability comes from the actual agent definition used by the subagent launcher. This repo includes `.pi/agents/fresh-verifier.md` as the project-scoped verifier used by verification phases. If another child should not have delivery tools, configure that in the child agent definition, for example with dedicated delivery agents such as `delivery-worker` or `delivery-verifier`.
+
+`delivery_next` returns `details.next.childPrompt` for the subagent. `details.next.prompt` mirrors the same child prompt for compatibility; parent-only instructions are kept in `details.next.orchestratorInstruction` and hardcoded `details.next.reportInstruction`.
+
+Phase markdown format:
+
+```md
+---
+phase: IMPLEMENT
+agent: worker
+model: openai/gpt-5.5
+thinking: low
+context: fresh
+---
+
+## Orchestrator instruction
+Parent-only launch instruction.
+
+## Child prompt
+Prompt passed to the subagent. Supports placeholders such as `{{task}}`, `{{artifactGuidance}}`, `{{verifyRound}}`, and `{{maxRepairRounds}}`.
+
+```
 
 The phase prompts ask subagents to keep artifacts scan-friendly:
 
