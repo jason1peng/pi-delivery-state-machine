@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -284,6 +285,25 @@ function createArtifactDir(_cwd: string, task: string): string {
 	return candidate;
 }
 
+function extensionDir(): string {
+	return path.dirname(fileURLToPath(import.meta.url));
+}
+
+function renderTemplate(template: string, values: Record<string, string | undefined>): string {
+	return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? "");
+}
+
+function readPromptTemplate(filename: string): string {
+	return fs.readFileSync(path.join(extensionDir(), "prompts", filename), "utf8");
+}
+
+function renderDeliverPrompt(state: DeliveryState): string {
+	return renderTemplate(readPromptTemplate("deliver.md"), {
+		task: state.task ?? "<missing task>",
+		artifactDir: state.artifactDir ?? "<missing artifact dir>",
+	});
+}
+
 function artifactGuidance(state: DeliveryState): string {
 	if (!state.artifactDir) return "";
 	return `\n\nArtifact guidance:\n- User-scope artifact directory for this delivery run: ${state.artifactDir}.\n- Save or report the artifact path under this directory, e.g. 01-implementation.md, 02-verification.md, 03-review.md, 04-close.md, 05-retro.md.\n- Keep artifacts scan-friendly: start with verdict/result, then required checklist, blockers, non-blocking notes, and concise evidence.`;
@@ -297,11 +317,17 @@ function isFail(verdict?: Verdict): boolean {
 	return verdict === "FAIL" || verdict === "INCONCLUSIVE";
 }
 
+function implementationAttempt(state: DeliveryState): number {
+	const completed = state.history.filter((entry) => entry.event === "report" && entry.phase === "IMPLEMENT").length;
+	return completed + (state.active && state.phase === "IMPLEMENT" ? 1 : 0);
+}
+
 function phaseLabel(state: DeliveryState): string {
 	if (!state.active) return "idle";
 	let label = state.phase.toLowerCase().replace(/_/g, "-");
-	if (state.phase === "VERIFY") label += ` v${state.verifyRound}`;
-	if (state.phase === "REVIEW") label += ` r${state.reviewRound}`;
+	if (state.phase === "IMPLEMENT") label += ` attempt ${implementationAttempt(state)}/${state.maxRepairRounds}`;
+	if (state.phase === "VERIFY") label += ` attempt ${state.verifyRound}/${state.maxRepairRounds}`;
+	if (state.phase === "REVIEW") label += ` attempt ${state.reviewRound}/${state.maxRepairRounds}`;
 	return label;
 }
 
@@ -761,7 +787,7 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 			persist();
 			updateUi(ctx, state);
 			pi.setSessionName(`deliver: ${truncate(task, 50)}`);
-			pi.sendUserMessage(`Run the delivery state machine for this task:\n\n${task}\n\nUser-scope artifact directory for this run: ${state.artifactDir}\n\nUse the delivery_* tools as the source of truth. Start by calling delivery_status, then delivery_next. Before implementation, unless this is the same task or an amended requirement, ensure repo work happens in a dedicated git worktree created from latest main; if this is non-git/non-repo work, record why the policy is not applicable. For each returned phase, launch the requested subagent using details.next.agent/model/thinking/context and pass only details.next.childPrompt (also mirrored as details.next.prompt for compatibility) to the child. Save phase artifacts under the artifact directory. After each child finishes, call delivery_report with its verdict, evidence summary, and artifact reference. For VERIFY/REVIEW failures that are still within the original task/accepted plan, call delivery_report with recommendedDecision=repair so the state machine routes back to IMPLEMENT automatically; ask me only when repair would change scope, conflict with the plan, require product judgment, exceed max rounds, or needs accept-risk/stop/defer. If delivery_next says WAITING_DECISION, ask me for a decision or use delivery_decide only when I already gave one. Do not push or create an MR until delivery_next reaches CLOSE.`);
+			pi.sendUserMessage(renderDeliverPrompt(state));
 		},
 	});
 

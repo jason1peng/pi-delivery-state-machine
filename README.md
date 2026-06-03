@@ -56,6 +56,8 @@ Delivery state-machine tools are hardcoded in `index.ts` and are intended for th
 - `delivery_status`
 - `delivery_reset`
 
+The `/deliver` bootstrap prompt lives in `prompts/deliver.md` so parent/orchestrator instructions are easy to review and edit. It supports placeholders such as `{{task}}` and `{{artifactDir}}`.
+
 Phase setup lives in `phases/*.md`, similar to pi agent-style config files. Each runnable phase markdown file defines its subagent name, optional model/thinking/context settings, parent orchestration instruction, and child prompt. `phase-config.ts` only loads and renders those files. Common child workflow instructions, such as returning results to the parent and not calling `delivery_report`, are appended centrally from `index.ts`. Parent `delivery_report` instructions are hardcoded state-machine behavior in `index.ts`.
 
 Phase files do not configure subagent tools. Subagent tool availability comes from the actual agent definition used by the subagent launcher. Verification phases use the `fresh-verifier` agent, which should be installed as a user-scoped agent such as `~/.pi/agent/agents/fresh-verifier.md`. If another child should not have delivery tools, configure that in the child agent definition, for example with dedicated delivery agents such as `delivery-worker` or `delivery-verifier`.
