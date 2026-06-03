@@ -18,6 +18,8 @@ For each returned phase:
 
 For `VERIFY`/`REVIEW` failures still within the original task or accepted plan, call `delivery_report` with `recommendedDecision=repair` so the state machine routes back to `IMPLEMENT` automatically.
 
+For review results, do not blindly trust the verdict label if the evidence contradicts it. If the reviewer returns `PASS` or `PASS_WITH_NON_BLOCKING_NOTES` but includes findings that should be fixed in this delivery, report `REVIEW` as `FAIL` with `recommendedDecision=repair`.
+
 Ask me only when repair would change scope, conflict with the plan, require product judgment, exceed max rounds, or need `accept_risk`, `stop`, or `defer`.
 
 If `delivery_next` says `WAITING_DECISION`, ask me for a decision or use `delivery_decide` only when I already gave one.
