@@ -38,3 +38,24 @@ While an active delivery is not in `CLOSE`/`RETRO`/`DONE`, the extension blocks 
 - `git push`
 - `glab mr create`
 - `gh pr create`
+
+## Artifact checklists
+
+The phase prompts ask subagents to keep artifacts scan-friendly:
+
+- start with verdict/result,
+- include a short required checklist,
+- separate blockers from non-blocking notes,
+- keep evidence concise.
+
+Close artifacts must include a close-readiness checklist:
+
+- local fast verification passed after the final code change,
+- whether code changed after that verification,
+- smoke test run/skipped/not applicable with reason,
+- unresolved blockers yes/no,
+- worktree clean yes/no,
+- branch/MR status when applicable,
+- remote CI status as informational only.
+
+Remote CI is not required before close unless the user explicitly asks. If it is still running, record it as `running, not waited for by design because local verification passed`.

@@ -153,8 +153,48 @@ function createArtifactDir(_cwd: string, task: string): string {
 
 function artifactGuidance(state: DeliveryState): string {
 	if (!state.artifactDir) return "";
-	return ` User-scope artifact directory for this delivery run: ${state.artifactDir}. Parent/orchestrator should pass subagent output paths under this directory, e.g. 01-implementation.md, 02-verification.md, 03-review.md, 04-final-verification.md, 05-final-review.md, 06-close.md, 07-retro.md.`;
+	return ` User-scope artifact directory for this delivery run: ${state.artifactDir}. Parent/orchestrator should pass subagent output paths under this directory, e.g. 01-implementation.md, 02-verification.md, 03-review.md, 04-final-verification.md, 05-final-review.md, 06-close.md, 07-retro.md. Keep artifacts scan-friendly: start with verdict/result, then required checklist, blockers, non-blocking notes, and concise evidence.`;
 }
+
+const IMPLEMENTATION_CHECKLIST = `Artifact must include a short required implementation checklist:
+- Behavior spec written before production edits: yes/no
+- Red-state evidence captured for each touched layer: yes/no/partial, with command + failing assertion when practical
+- Production changes made after/alongside tests: yes/no
+- Focused tests run: command + pass/fail
+- Fast local gate run if appropriate: command + pass/fail/not run + reason
+Separate missing evidence from blockers.`;
+
+const VERIFICATION_CHECKLIST = `Artifact must include a short required verification checklist:
+- Diff inspected: yes/no
+- Independent focused checks run: command + pass/fail
+- Source-only audit/grep done when relevant: yes/no/not applicable; prefer git grep or exclude build/node_modules/reports/generated output
+- Behavior verified against requirements: yes/no
+- Blockers: list or none
+- Non-blocking notes: list or none`;
+
+const REVIEW_CHECKLIST = `Artifact must include a short required review checklist:
+- Requirements matched by code/tests: yes/no
+- Test quality sufficient: yes/no/partial
+- For destructive delete/cleanup/filter changes, preservation sentinel checked: yes/no/not applicable
+- Blockers: list or none
+- Non-blocking notes: list or none`;
+
+const CLOSE_READINESS_CHECKLIST = `Before close, produce a close-readiness checklist:
+- Local fast verification passed after the final code change: yes/no, command + result
+- Code changed after that verification: yes/no
+- Smoke test handled for UI/API-visible changes: run/skipped/not applicable + reason
+- Review/verification blockers unresolved: yes/no
+- Worktree clean before/after commit: yes/no
+- Branch pushed and MR/PR created when applicable: yes/no/link
+- Remote CI status: informational only; do not wait for CI unless the user explicitly asks. If running, write "running, not waited for by design because local verification passed".`;
+
+const RETRO_CHECKLIST = `Write the retrospective for quick human scanning:
+- Outcome: one paragraph
+- Blockers missed: list or none
+- Non-blocking improvements: prioritized list
+- Delivery-extension/process improvements: separate from repo/code improvements
+- Doubts/open questions: explicit list
+- Recommended next changes: concrete, small, and ordered`;
 
 function isPass(verdict?: Verdict): boolean {
 	return verdict === "PASS" || verdict === "PASS_WITH_NON_BLOCKING_NOTES" || verdict === "DONE" || verdict === "MR_CREATED";
@@ -206,23 +246,23 @@ function nextPrompt(state: DeliveryState): string {
 	const artifacts = artifactGuidance(state);
 	switch (state.phase) {
 		case "IMPLEMENT":
-			return `Parent/orchestrator: launch subagent worker with model openai/gpt-5.5 to implement as sole writer. Task: ${task}. Instruct the child to inspect repo instructions, make minimal code/test changes, run focused tests and relevant fast checks, not push or create MR, and report changed files plus evidence. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase IMPLEMENT.${artifacts}`;
+			return `Parent/orchestrator: launch subagent worker with model openai/gpt-5.5 to implement as sole writer. Task: ${task}. Instruct the child to inspect repo instructions, make minimal code/test changes, run focused tests and relevant fast checks, not push or create MR, and report changed files plus evidence. ${IMPLEMENTATION_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase IMPLEMENT.${artifacts}`;
 		case "VERIFY":
-			return `Parent/orchestrator: launch fresh-verifier with model openai/gpt-5.5 and thinking low in fresh context. Verify round ${state.verifyRound}/${state.maxRepairRounds}. Instruct the child not to edit source files and to independently verify behavior for: ${task}. For server/API changes run the app and call endpoints; for frontend use Playwright/browser evidence when feasible; for bugs compare before/after when feasible. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase VERIFY and verdict PASS/FAIL/INCONCLUSIVE.${artifacts}`;
+			return `Parent/orchestrator: launch fresh-verifier with model openai/gpt-5.5 and thinking low in fresh context. Verify round ${state.verifyRound}/${state.maxRepairRounds}. Instruct the child not to edit source files and to independently verify behavior for: ${task}. For server/API changes run the app and call endpoints when feasible; for frontend use Playwright/browser evidence when feasible; for bugs compare before/after when feasible. ${VERIFICATION_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase VERIFY and verdict PASS/FAIL/INCONCLUSIVE.${artifacts}`;
 		case "REPAIR_VERIFY":
-			return `Parent/orchestrator: launch subagent worker with model openai/gpt-5.5 as sole writer to repair only verifier findings. Original task: ${task}. Pending issue: ${state.pendingIssue?.summary ?? "see verification artifact"}. Instruct the child not to expand scope, not to push/MR, and to run focused checks. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase REPAIR_VERIFY.${artifacts}`;
+			return `Parent/orchestrator: launch subagent worker with model openai/gpt-5.5 as sole writer to repair only verifier findings. Original task: ${task}. Pending issue: ${state.pendingIssue?.summary ?? "see verification artifact"}. Instruct the child not to expand scope, not to push/MR, and to run focused checks. ${IMPLEMENTATION_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase REPAIR_VERIFY.${artifacts}`;
 		case "REVIEW":
-			return `Parent/orchestrator: launch the existing reviewer agent to review the current diff. Instruct the child to be read-only, inspect verification evidence and code, and return PASS/PASS_WITH_NON_BLOCKING_NOTES/FAIL with blockers and file refs. Task: ${task}. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase REVIEW.${artifacts}`;
+			return `Parent/orchestrator: launch the existing reviewer agent to review the current diff. Instruct the child to be read-only, inspect verification evidence and code, and return PASS/PASS_WITH_NON_BLOCKING_NOTES/FAIL with blockers and file refs. Task: ${task}. ${REVIEW_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase REVIEW.${artifacts}`;
 		case "REPAIR_REVIEW":
-			return `Parent/orchestrator: launch subagent worker with model openai/gpt-5.5 as sole writer to fix only review blockers. Original task: ${task}. Pending issue: ${state.pendingIssue?.summary ?? "see review artifact"}. Instruct the child not to expand scope, not to push/MR, and to run focused checks. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase REPAIR_REVIEW.${artifacts}`;
+			return `Parent/orchestrator: launch subagent worker with model openai/gpt-5.5 as sole writer to fix only review blockers. Original task: ${task}. Pending issue: ${state.pendingIssue?.summary ?? "see review artifact"}. Instruct the child not to expand scope, not to push/MR, and to run focused checks. ${IMPLEMENTATION_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase REPAIR_REVIEW.${artifacts}`;
 		case "FINAL_VERIFY":
-			return `Parent/orchestrator: launch fresh-verifier with model openai/gpt-5.5 and thinking low for final behavioral verification. Instruct the child not to edit source files and to re-run focused checks proving the task still passes after repairs. Task: ${task}. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase FINAL_VERIFY.${artifacts}`;
+			return `Parent/orchestrator: launch fresh-verifier with model openai/gpt-5.5 and thinking low for final behavioral verification. Instruct the child not to edit source files and to re-run focused checks proving the task still passes after repairs. Task: ${task}. ${VERIFICATION_CHECKLIST} Also state whether code changed since the last full local gate when knowable. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase FINAL_VERIFY.${artifacts}`;
 		case "FINAL_REVIEW":
-			return `Parent/orchestrator: launch the existing reviewer agent for final read-only gate. Instruct the child to verify there are no remaining blockers and evidence is sufficient. Task: ${task}. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase FINAL_REVIEW.${artifacts}`;
+			return `Parent/orchestrator: launch the existing reviewer agent for final read-only gate. Instruct the child to verify there are no remaining blockers and evidence is sufficient. Task: ${task}. ${REVIEW_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase FINAL_REVIEW.${artifacts}`;
 		case "CLOSE":
-			return `Parent/orchestrator: launch gitlab-mr-create with thinking low only if final verification passed and final review has no blockers. Instruct the child to inspect repo instructions, run fast CI-equivalent local verification for changed areas, commit, push, create MR when applicable, and report MR link/checks. For non-repo or no-diff tasks, instruct the child to close without push/MR. Task: ${task}. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase CLOSE.${artifacts}`;
+			return `Parent/orchestrator: launch gitlab-mr-create with thinking low only if final verification passed and final review has no blockers. Instruct the child to inspect repo instructions, run fast CI-equivalent local verification for changed areas after the final code change, commit, push, create MR when applicable, and report MR link/checks. For non-repo or no-diff tasks, instruct the child to close without push/MR. Remote CI does not need to finish before close unless the user explicitly asks. Task: ${task}. ${CLOSE_READINESS_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase CLOSE.${artifacts}`;
 		case "RETRO":
-			return `Parent/orchestrator: launch delegate with thinking high for a read-only retrospective. Instruct the child to analyze implementation, verification, review, close evidence, and recommend skills/prompts/scripts/docs to improve next run. Task: ${task}. Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase RETRO.${artifacts}`;
+			return `Parent/orchestrator: launch delegate with thinking high for a read-only retrospective. Instruct the child to analyze implementation, verification, review, close evidence, and recommend skills/prompts/scripts/docs to improve next run. Task: ${task}. ${RETRO_CHECKLIST} Do not ask the child to call delivery_report. After the child completes, parent/orchestrator calls delivery_report with phase RETRO.${artifacts}`;
 		case "WAITING_DECISION":
 			return `Ask the user/parent for a decision on pending ${state.pendingIssue?.source} issue: repair / stop / accept_risk / defer / continue. Then call delivery_decide.`;
 		case "DONE":
