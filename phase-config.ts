@@ -5,11 +5,7 @@ import { fileURLToPath } from "node:url";
 export type RunnablePhase =
 	| "IMPLEMENT"
 	| "VERIFY"
-	| "REPAIR_VERIFY"
 	| "REVIEW"
-	| "REPAIR_REVIEW"
-	| "FINAL_VERIFY"
-	| "FINAL_REVIEW"
 	| "CLOSE"
 	| "RETRO";
 
@@ -19,8 +15,7 @@ export interface PhasePromptContext {
 	verifyRound: number;
 	maxRepairRounds: number;
 	pendingIssueSummary?: string;
-	pendingIssueSummaryOrVerificationArtifact: string;
-	pendingIssueSummaryOrReviewArtifact: string;
+	pendingIssueInstruction: string;
 }
 
 export interface PhaseConfig {
@@ -44,11 +39,7 @@ interface RawPhaseConfig {
 const PHASE_FILES: Record<RunnablePhase, string> = {
 	IMPLEMENT: "implement.md",
 	VERIFY: "verify.md",
-	REPAIR_VERIFY: "repair-verify.md",
 	REVIEW: "review.md",
-	REPAIR_REVIEW: "repair-review.md",
-	FINAL_VERIFY: "final-verify.md",
-	FINAL_REVIEW: "final-review.md",
 	CLOSE: "close.md",
 	RETRO: "retro.md",
 };

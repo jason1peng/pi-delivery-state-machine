@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,11 +11,7 @@ type Phase =
 	| "IDLE"
 	| "IMPLEMENT"
 	| "VERIFY"
-	| "REPAIR_VERIFY"
 	| "REVIEW"
-	| "REPAIR_REVIEW"
-	| "FINAL_VERIFY"
-	| "FINAL_REVIEW"
 	| "CLOSE"
 	| "RETRO"
 	| "DONE"
@@ -30,7 +27,7 @@ type Verdict =
 	| "MR_CREATED";
 
 type Decision = "repair" | "stop" | "accept_risk" | "continue" | "defer";
-type IssueSource = "verify" | "review" | "final_verify" | "final_review" | "close";
+type IssueSource = "verify" | "review" | "close";
 
 interface HistoryEntry {
 	timestamp: number;
@@ -51,6 +48,17 @@ interface PendingIssue {
 	recommendedDecision?: Decision;
 }
 
+interface UsageTotals {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	totalTokens: number;
+	cost: number;
+	assistantMessages: number;
+	sessionFiles: number;
+}
+
 interface DeliveryState {
 	active: boolean;
 	task?: string;
@@ -59,6 +67,10 @@ interface DeliveryState {
 	reviewRound: number;
 	maxRepairRounds: number;
 	artifactDir?: string;
+	usageAtStart?: UsageTotals;
+	cwd?: string;
+	gitBranch?: string;
+	gitRoot?: string;
 	lastVerificationVerdict?: Verdict;
 	lastReviewVerdict?: Verdict;
 	readyToClose: boolean;
@@ -89,11 +101,7 @@ const REPORT_PARAMS = Type.Object({
 	phase: StringEnum([
 		"IMPLEMENT",
 		"VERIFY",
-		"REPAIR_VERIFY",
 		"REVIEW",
-		"REPAIR_REVIEW",
-		"FINAL_VERIFY",
-		"FINAL_REVIEW",
 		"CLOSE",
 		"RETRO",
 	] as const),
@@ -128,6 +136,119 @@ const initialState = (): DeliveryState => ({
 
 function cloneState(state: DeliveryState): DeliveryState {
 	return JSON.parse(JSON.stringify(state)) as DeliveryState;
+}
+
+function emptyUsageTotals(): UsageTotals {
+	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0, assistantMessages: 0, sessionFiles: 0 };
+}
+
+function addUsage(into: UsageTotals, usage: Partial<UsageTotals>) {
+	into.input += usage.input ?? 0;
+	into.output += usage.output ?? 0;
+	into.cacheRead += usage.cacheRead ?? 0;
+	into.cacheWrite += usage.cacheWrite ?? 0;
+	into.totalTokens += usage.totalTokens ?? 0;
+	into.cost += usage.cost ?? 0;
+	into.assistantMessages += usage.assistantMessages ?? 0;
+	into.sessionFiles += usage.sessionFiles ?? 0;
+}
+
+function subtractUsage(current: UsageTotals, baseline: UsageTotals): UsageTotals {
+	return {
+		input: Math.max(0, current.input - baseline.input),
+		output: Math.max(0, current.output - baseline.output),
+		cacheRead: Math.max(0, current.cacheRead - baseline.cacheRead),
+		cacheWrite: Math.max(0, current.cacheWrite - baseline.cacheWrite),
+		totalTokens: Math.max(0, current.totalTokens - baseline.totalTokens),
+		cost: Math.max(0, current.cost - baseline.cost),
+		assistantMessages: Math.max(0, current.assistantMessages - baseline.assistantMessages),
+		sessionFiles: Math.max(0, current.sessionFiles - baseline.sessionFiles),
+	};
+}
+
+function collectJsonlFiles(dir: string, out: string[]) {
+	if (!fs.existsSync(dir)) return;
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const fullPath = path.join(dir, entry.name);
+		if (entry.isDirectory()) collectJsonlFiles(fullPath, out);
+		else if (entry.isFile() && entry.name.endsWith(".jsonl")) out.push(fullPath);
+	}
+}
+
+function collectUsageFromSessionFile(sessionFile: string): UsageTotals {
+	const totals = emptyUsageTotals();
+	if (!fs.existsSync(sessionFile)) return totals;
+	totals.sessionFiles = 1;
+	for (const line of fs.readFileSync(sessionFile, "utf8").split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		try {
+			const entry = JSON.parse(line) as { type?: string; message?: { role?: string; usage?: any } };
+			const usage = entry.type === "message" && entry.message?.role === "assistant" ? entry.message.usage : undefined;
+			if (!usage) continue;
+			const input = Number(usage.input ?? 0);
+			const output = Number(usage.output ?? 0);
+			const cacheRead = Number(usage.cacheRead ?? 0);
+			const cacheWrite = Number(usage.cacheWrite ?? 0);
+			const totalTokens = Number(usage.totalTokens ?? input + output + cacheRead + cacheWrite);
+			const cost = Number(usage.cost?.total ?? 0);
+			addUsage(totals, { input, output, cacheRead, cacheWrite, totalTokens, cost, assistantMessages: 1 });
+		} catch {
+			// Ignore malformed/non-JSON lines so one bad entry does not break summary reporting.
+		}
+	}
+	return totals;
+}
+
+function collectSessionUsage(ctx: ExtensionContext): UsageTotals | undefined {
+	const sessionFile = ctx.sessionManager.getSessionFile();
+	if (!sessionFile) return undefined;
+	const totals = collectUsageFromSessionFile(sessionFile);
+	const subagentDir = sessionFile.endsWith(".jsonl") ? sessionFile.slice(0, -".jsonl".length) : `${sessionFile}.d`;
+	const subagentFiles: string[] = [];
+	collectJsonlFiles(subagentDir, subagentFiles);
+	for (const file of subagentFiles) addUsage(totals, collectUsageFromSessionFile(file));
+	return totals;
+}
+
+function formatNumber(n: number): string {
+	return Math.round(n).toLocaleString("en-US");
+}
+
+function formatCost(n: number): string {
+	return `$${n.toFixed(4)}`;
+}
+
+function formatUsage(totals: UsageTotals): string {
+	return [
+		`tokens ${formatNumber(totals.totalTokens)}`,
+		`input ${formatNumber(totals.input)}`,
+		`output ${formatNumber(totals.output)}`,
+		`cache read ${formatNumber(totals.cacheRead)}`,
+		`cache write ${formatNumber(totals.cacheWrite)}`,
+		`cost ${formatCost(totals.cost)}`,
+		`assistant messages ${formatNumber(totals.assistantMessages)}`,
+		`session files ${formatNumber(totals.sessionFiles)}`,
+	].join(" | ");
+}
+
+function gitOutput(cwd: string, args: string[]): string | undefined {
+	try {
+		return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+	} catch {
+		return undefined;
+	}
+}
+
+function refreshGitInfo(ctx: ExtensionContext, state: DeliveryState) {
+	state.cwd = ctx.cwd;
+	if (gitOutput(ctx.cwd, ["rev-parse", "--is-inside-work-tree"]) !== "true") {
+		state.gitBranch = undefined;
+		state.gitRoot = undefined;
+		return;
+	}
+	state.gitRoot = gitOutput(ctx.cwd, ["rev-parse", "--show-toplevel"]);
+	const branch = gitOutput(ctx.cwd, ["branch", "--show-current"]);
+	state.gitBranch = branch || `detached@${gitOutput(ctx.cwd, ["rev-parse", "--short", "HEAD"]) ?? "unknown"}`;
 }
 
 function truncate(text: string | undefined, max = 500): string {
@@ -165,7 +286,7 @@ function createArtifactDir(_cwd: string, task: string): string {
 
 function artifactGuidance(state: DeliveryState): string {
 	if (!state.artifactDir) return "";
-	return `\n\nArtifact guidance:\n- User-scope artifact directory for this delivery run: ${state.artifactDir}.\n- Save or report the artifact path under this directory, e.g. 01-implementation.md, 02-verification.md, 03-review.md, 04-final-verification.md, 05-final-review.md, 06-close.md, 07-retro.md.\n- Keep artifacts scan-friendly: start with verdict/result, then required checklist, blockers, non-blocking notes, and concise evidence.`;
+	return `\n\nArtifact guidance:\n- User-scope artifact directory for this delivery run: ${state.artifactDir}.\n- Save or report the artifact path under this directory, e.g. 01-implementation.md, 02-verification.md, 03-review.md, 04-close.md, 05-retro.md.\n- Keep artifacts scan-friendly: start with verdict/result, then required checklist, blockers, non-blocking notes, and concise evidence.`;
 }
 
 function isPass(verdict?: Verdict): boolean {
@@ -179,20 +300,22 @@ function isFail(verdict?: Verdict): boolean {
 function phaseLabel(state: DeliveryState): string {
 	if (!state.active) return "idle";
 	let label = state.phase.toLowerCase().replace(/_/g, "-");
-	if (["VERIFY", "REPAIR_VERIFY", "FINAL_VERIFY"].includes(state.phase)) label += ` v${state.verifyRound}`;
-	if (["REVIEW", "REPAIR_REVIEW", "FINAL_REVIEW"].includes(state.phase)) label += ` r${state.reviewRound}`;
+	if (state.phase === "VERIFY") label += ` v${state.verifyRound}`;
+	if (state.phase === "REVIEW") label += ` r${state.reviewRound}`;
 	return label;
 }
 
 function statusText(state: DeliveryState): string {
-	if (!state.active) return "Delivery: idle";
+	if (!state.active) return `Delivery: idle${state.gitBranch ? ` | branch: ${state.gitBranch}` : ""}`;
 	const bits = [`Delivery: ${phaseLabel(state)}`];
+	if (state.gitBranch) bits.push(`branch: ${state.gitBranch}`);
 	if (state.pendingIssue) bits.push(`waiting: ${state.pendingIssue.source}`);
 	if (state.readyToClose) bits.push("ready-to-close");
 	return bits.join(" | ");
 }
 
 function updateUi(ctx: ExtensionContext, state: DeliveryState) {
+	refreshGitInfo(ctx, state);
 	if (!ctx.hasUI) return;
 	const theme = ctx.ui.theme;
 	const status = state.phase === "STOPPED"
@@ -202,7 +325,7 @@ function updateUi(ctx: ExtensionContext, state: DeliveryState) {
 			: theme.fg("accent", statusText(state));
 	ctx.ui.setStatus("delivery-sm", status);
 	if (state.active && state.phase !== "DONE" && state.phase !== "STOPPED") {
-		ctx.ui.setWidget("delivery-sm", [statusText(state), truncate(state.task, 120)]);
+		ctx.ui.setWidget("delivery-sm", [truncate(state.task, 160)]);
 	} else {
 		ctx.ui.setWidget("delivery-sm", undefined);
 	}
@@ -224,8 +347,9 @@ function phasePromptContext(state: DeliveryState) {
 		verifyRound: state.verifyRound,
 		maxRepairRounds: state.maxRepairRounds,
 		pendingIssueSummary: state.pendingIssue?.summary,
-		pendingIssueSummaryOrVerificationArtifact: state.pendingIssue?.summary ?? "See verification artifact.",
-		pendingIssueSummaryOrReviewArtifact: state.pendingIssue?.summary ?? "See review artifact.",
+		pendingIssueInstruction: state.pendingIssue
+			? `Pending ${state.pendingIssue.source} issue to address before re-running verify/review:\n${state.pendingIssue.summary}`
+			: "No pending verify/review issue; implement the original task.",
 	};
 }
 
@@ -238,6 +362,11 @@ Common workflow instruction:
 function reportInstructionForPhase(phase: RunnablePhase): string {
 	const verdictGuidance = phase === "VERIFY" ? " and verdict PASS/FAIL/INCONCLUSIVE" : "";
 	return `After the child completes, parent/orchestrator calls delivery_report with phase ${phase}${verdictGuidance}.`;
+}
+
+function worktreePolicyInstruction(state: DeliveryState): string | undefined {
+	if (state.phase !== "IMPLEMENT") return undefined;
+	return "Before launching implementation, ensure repository work happens in a dedicated git worktree created from latest main unless this delivery is continuing the same task or an amended requirement. If the current cwd/branch is not that worktree, create/switch to one or launch the child with that worktree cwd when supported. For non-git or non-repo tasks, record why this policy is not applicable.";
 }
 
 function fallbackNextPrompt(state: DeliveryState): string {
@@ -267,7 +396,7 @@ function nextAction(state: DeliveryState): NextAction {
 	const config = PHASE_CONFIG[state.phase];
 	const context = phasePromptContext(state);
 	const childPrompt = `${config.childPrompt(context)}${CHILD_PROMPT_FOOTER}`;
-	const orchestratorInstruction = config.orchestratorInstruction(context);
+	const orchestratorInstruction = [worktreePolicyInstruction(state), config.orchestratorInstruction(context)].filter(Boolean).join(" ");
 	const reportInstruction = reportInstructionForPhase(state.phase);
 	return {
 		phase: state.phase,
@@ -299,6 +428,22 @@ function formatNextAction(state: DeliveryState): string {
 	].join("\n");
 }
 
+function applyAutoRepairDecision(state: DeliveryState, pending: PendingIssue): boolean {
+	if (pending.recommendedDecision !== "repair") return false;
+	if (pending.source === "verify" && state.verifyRound >= state.maxRepairRounds) return false;
+	if (pending.source === "review" && state.reviewRound >= state.maxRepairRounds) return false;
+	state.pendingIssue = pending;
+	state.phase = "IMPLEMENT";
+	addHistory(state, {
+		phase: "IMPLEMENT",
+		event: "auto_repair",
+		decision: "repair",
+		summary: `Auto-routed ${pending.source} finding back to IMPLEMENT because recommendedDecision=repair`,
+		artifact: pending.artifact,
+	});
+	return true;
+}
+
 function transitionAfterReport(state: DeliveryState, params: { phase: Phase; verdict?: Verdict; summary: string; artifact?: string; recommendedDecision?: Decision }) {
 	addHistory(state, {
 		phase: params.phase,
@@ -309,8 +454,16 @@ function transitionAfterReport(state: DeliveryState, params: { phase: Phase; ver
 	});
 
 	if (params.phase === "IMPLEMENT") {
+		const repairedIssue = state.pendingIssue;
+		state.pendingIssue = undefined;
+		if (repairedIssue?.source === "verify") state.verifyRound += 1;
+		else if (repairedIssue?.source === "review") {
+			state.reviewRound += 1;
+			state.verifyRound += 1;
+		} else {
+			state.verifyRound = Math.max(1, state.verifyRound || 1);
+		}
 		state.phase = "VERIFY";
-		state.verifyRound = Math.max(1, state.verifyRound || 1);
 		return;
 	}
 
@@ -322,7 +475,7 @@ function transitionAfterReport(state: DeliveryState, params: { phase: Phase; ver
 			state.reviewRound = Math.max(1, state.reviewRound || 1);
 			return;
 		}
-		state.pendingIssue = {
+		const pending: PendingIssue = {
 			source: "verify",
 			phase: "VERIFY",
 			verdict: params.verdict ?? "INCONCLUSIVE",
@@ -330,14 +483,9 @@ function transitionAfterReport(state: DeliveryState, params: { phase: Phase; ver
 			artifact: params.artifact,
 			recommendedDecision: params.recommendedDecision ?? (state.verifyRound < state.maxRepairRounds ? "repair" : "stop"),
 		};
+		if (params.recommendedDecision === "repair" && applyAutoRepairDecision(state, pending)) return;
+		state.pendingIssue = pending;
 		state.phase = "WAITING_DECISION";
-		return;
-	}
-
-	if (params.phase === "REPAIR_VERIFY") {
-		state.pendingIssue = undefined;
-		state.verifyRound += 1;
-		state.phase = "VERIFY";
 		return;
 	}
 
@@ -345,10 +493,11 @@ function transitionAfterReport(state: DeliveryState, params: { phase: Phase; ver
 		state.lastReviewVerdict = params.verdict;
 		if (isPass(params.verdict)) {
 			state.pendingIssue = undefined;
-			state.phase = "FINAL_VERIFY";
+			state.readyToClose = true;
+			state.phase = "CLOSE";
 			return;
 		}
-		state.pendingIssue = {
+		const pending: PendingIssue = {
 			source: "review",
 			phase: "REVIEW",
 			verdict: params.verdict ?? "FAIL",
@@ -356,52 +505,8 @@ function transitionAfterReport(state: DeliveryState, params: { phase: Phase; ver
 			artifact: params.artifact,
 			recommendedDecision: params.recommendedDecision ?? (state.reviewRound < state.maxRepairRounds ? "repair" : "stop"),
 		};
-		state.phase = "WAITING_DECISION";
-		return;
-	}
-
-	if (params.phase === "REPAIR_REVIEW") {
-		state.pendingIssue = undefined;
-		state.reviewRound += 1;
-		state.phase = "FINAL_VERIFY";
-		return;
-	}
-
-	if (params.phase === "FINAL_VERIFY") {
-		state.lastVerificationVerdict = params.verdict;
-		if (isPass(params.verdict)) {
-			state.pendingIssue = undefined;
-			state.phase = "FINAL_REVIEW";
-			return;
-		}
-		state.pendingIssue = {
-			source: "final_verify",
-			phase: "FINAL_VERIFY",
-			verdict: params.verdict ?? "INCONCLUSIVE",
-			summary: params.summary,
-			artifact: params.artifact,
-			recommendedDecision: params.recommendedDecision ?? (state.verifyRound < state.maxRepairRounds ? "repair" : "stop"),
-		};
-		state.phase = "WAITING_DECISION";
-		return;
-	}
-
-	if (params.phase === "FINAL_REVIEW") {
-		state.lastReviewVerdict = params.verdict;
-		if (isPass(params.verdict)) {
-			state.pendingIssue = undefined;
-			state.readyToClose = true;
-			state.phase = "CLOSE";
-			return;
-		}
-		state.pendingIssue = {
-			source: "final_review",
-			phase: "FINAL_REVIEW",
-			verdict: params.verdict ?? "FAIL",
-			summary: params.summary,
-			artifact: params.artifact,
-			recommendedDecision: params.recommendedDecision ?? (state.reviewRound < state.maxRepairRounds ? "repair" : "stop"),
-		};
+		if (params.recommendedDecision === "repair" && applyAutoRepairDecision(state, pending)) return;
+		state.pendingIssue = pending;
 		state.phase = "WAITING_DECISION";
 		return;
 	}
@@ -458,51 +563,113 @@ function applyDecision(state: DeliveryState, decision: Decision, rationale?: str
 		state.acceptedRisks.push(`${pending.source}: ${truncate(pending.summary, 240)}`);
 		state.pendingIssue = undefined;
 		if (pending.source === "verify") state.phase = "REVIEW";
-		else if (pending.source === "review") state.phase = "FINAL_VERIFY";
-		else if (pending.source === "final_verify") state.phase = "FINAL_REVIEW";
-		else if (pending.source === "final_review") {
-			state.readyToClose = true;
-			state.phase = "CLOSE";
-		} else state.phase = "STOPPED";
-		return;
-	}
-
-	if (decision === "continue") {
-		state.pendingIssue = undefined;
-		if (pending.source === "verify") state.phase = "REVIEW";
-		else if (pending.source === "review") state.phase = "FINAL_VERIFY";
-		else if (pending.source === "final_verify") state.phase = "FINAL_REVIEW";
-		else if (pending.source === "final_review") {
+		else if (pending.source === "review") {
 			state.readyToClose = true;
 			state.phase = "CLOSE";
 		} else state.phase = "RETRO";
 		return;
 	}
 
-	// repair
+	if (decision === "continue") {
+		state.pendingIssue = undefined;
+		if (pending.source === "verify") state.phase = "REVIEW";
+		else if (pending.source === "review") {
+			state.readyToClose = true;
+			state.phase = "CLOSE";
+		} else state.phase = "RETRO";
+		return;
+	}
+
+	// repair: route back to IMPLEMENT with the pending issue attached. IMPLEMENT is the only writer phase.
 	state.pendingIssue = pending;
-	if (pending.source === "verify" || pending.source === "final_verify") {
+	if (pending.source === "verify") {
 		if (state.verifyRound >= state.maxRepairRounds) {
 			state.phase = "STOPPED";
 			state.active = false;
 			addHistory(state, { phase: "STOPPED", event: "max_verify_rounds", summary: `Reached ${state.maxRepairRounds} verify repair rounds` });
 			return;
 		}
-		state.phase = "REPAIR_VERIFY";
+		state.phase = "IMPLEMENT";
 		return;
 	}
-	if (pending.source === "review" || pending.source === "final_review") {
+	if (pending.source === "review") {
 		if (state.reviewRound >= state.maxRepairRounds) {
 			state.phase = "STOPPED";
 			state.active = false;
 			addHistory(state, { phase: "STOPPED", event: "max_review_rounds", summary: `Reached ${state.maxRepairRounds} review repair rounds` });
 			return;
 		}
-		state.phase = "REPAIR_REVIEW";
+		state.phase = "IMPLEMENT";
 		return;
 	}
 	state.phase = "STOPPED";
 	state.active = false;
+}
+
+function formatPhaseCounts(state: DeliveryState): string[] {
+	const reportCounts = new Map<Phase, number>();
+	const verdictCounts = new Map<Phase, Map<string, number>>();
+	const decisionCounts = new Map<string, number>();
+	let starts = 0;
+	for (const entry of state.history) {
+		if (entry.event === "start") starts += 1;
+		if (entry.event === "report") {
+			reportCounts.set(entry.phase, (reportCounts.get(entry.phase) ?? 0) + 1);
+			if (entry.verdict) {
+				const byVerdict = verdictCounts.get(entry.phase) ?? new Map<string, number>();
+				byVerdict.set(entry.verdict, (byVerdict.get(entry.verdict) ?? 0) + 1);
+				verdictCounts.set(entry.phase, byVerdict);
+			}
+		}
+		if (entry.event === "decision" && entry.decision) decisionCounts.set(entry.decision, (decisionCounts.get(entry.decision) ?? 0) + 1);
+	}
+
+	const runnablePhases: Phase[] = ["IMPLEMENT", "VERIFY", "REVIEW", "CLOSE", "RETRO"];
+	const lines = [`starts: ${starts}`, "completed phase reports:"];
+	for (const phase of runnablePhases) {
+		const count = reportCounts.get(phase) ?? 0;
+		if (!count) continue;
+		const verdicts = verdictCounts.get(phase);
+		const suffix = verdicts?.size
+			? ` (${Array.from(verdicts.entries()).map(([verdict, n]) => `${verdict} ${n}`).join(", ")})`
+			: "";
+		lines.push(`- ${phase}: ${count}${suffix}`);
+	}
+	if (!Array.from(reportCounts.values()).some(Boolean)) lines.push("- none");
+	if (decisionCounts.size) lines.push(`decisions: ${Array.from(decisionCounts.entries()).map(([decision, n]) => `${decision} ${n}`).join(", ")}`);
+	return lines;
+}
+
+function shouldShowSummary(state: DeliveryState): boolean {
+	return state.phase === "DONE" && !state.active;
+}
+
+function formatDeliverySummary(state: DeliveryState, ctx: ExtensionContext): string {
+	const lines = [
+		"Delivery summary",
+		statusText(state),
+		`task: ${state.task ?? "<none>"}`,
+		`cwd: ${state.cwd ?? "<unknown>"}`,
+		`gitBranch: ${state.gitBranch ?? "<not a git worktree>"}`,
+		`artifactDir: ${state.artifactDir ?? "<none>"}`,
+		"",
+		"Phase counts:",
+		...formatPhaseCounts(state),
+	];
+	const currentUsage = collectSessionUsage(ctx);
+	lines.push("", "Usage:");
+	if (!currentUsage) {
+		lines.push("- unavailable: current session is ephemeral or has no session file");
+	} else {
+		lines.push(`- current session including subagent session files: ${formatUsage(currentUsage)}`);
+		if (state.usageAtStart) {
+			lines.push(`- since delivery_start: ${formatUsage(subtractUsage(currentUsage, state.usageAtStart))}`);
+		} else {
+			lines.push("- since delivery_start: unavailable for deliveries started before usage baseline tracking");
+		}
+		lines.push("- note: usage is session-level/subagent-level; it is not allocated to individual phases yet.");
+	}
+	return lines.join("\n");
 }
 
 function formatState(state: DeliveryState): string {
@@ -512,6 +679,9 @@ function formatState(state: DeliveryState): string {
 		`rounds: verify ${state.verifyRound}/${state.maxRepairRounds}, review ${state.reviewRound}/${state.maxRepairRounds}`,
 		`readyToClose: ${state.readyToClose}`,
 	];
+	if (state.cwd) lines.push(`cwd: ${state.cwd}`);
+	if (state.gitBranch) lines.push(`gitBranch: ${state.gitBranch}`);
+	if (state.gitRoot) lines.push(`gitRoot: ${state.gitRoot}`);
 	if (state.artifactDir) lines.push(`artifactDir: ${state.artifactDir}`);
 	if (state.pendingIssue) {
 		lines.push(`pending ${state.pendingIssue.source}: ${state.pendingIssue.verdict}`);
@@ -583,6 +753,7 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 			state.active = true;
 			state.task = task;
 			state.artifactDir = createArtifactDir(ctx.cwd, task);
+			state.usageAtStart = collectSessionUsage(ctx);
 			state.phase = "IMPLEMENT";
 			state.verifyRound = 1;
 			state.reviewRound = 1;
@@ -590,7 +761,7 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 			persist();
 			updateUi(ctx, state);
 			pi.setSessionName(`deliver: ${truncate(task, 50)}`);
-			pi.sendUserMessage(`Run the delivery state machine for this task:\n\n${task}\n\nUser-scope artifact directory for this run: ${state.artifactDir}\n\nUse the delivery_* tools as the source of truth. Start by calling delivery_status, then delivery_next. For each returned phase, launch the requested subagent using details.next.agent/model/thinking/context and pass only details.next.childPrompt (also mirrored as details.next.prompt for compatibility) to the child. Save phase artifacts under the artifact directory. After each child finishes, call delivery_report with its verdict, evidence summary, and artifact reference. If delivery_next says WAITING_DECISION, ask me for a decision or use delivery_decide only when I already gave one. Do not push or create an MR until delivery_next reaches CLOSE.`);
+			pi.sendUserMessage(`Run the delivery state machine for this task:\n\n${task}\n\nUser-scope artifact directory for this run: ${state.artifactDir}\n\nUse the delivery_* tools as the source of truth. Start by calling delivery_status, then delivery_next. Before implementation, unless this is the same task or an amended requirement, ensure repo work happens in a dedicated git worktree created from latest main; if this is non-git/non-repo work, record why the policy is not applicable. For each returned phase, launch the requested subagent using details.next.agent/model/thinking/context and pass only details.next.childPrompt (also mirrored as details.next.prompt for compatibility) to the child. Save phase artifacts under the artifact directory. After each child finishes, call delivery_report with its verdict, evidence summary, and artifact reference. For VERIFY/REVIEW failures that are still within the original task/accepted plan, call delivery_report with recommendedDecision=repair so the state machine routes back to IMPLEMENT automatically; ask me only when repair would change scope, conflict with the plan, require product judgment, exceed max rounds, or needs accept-risk/stop/defer. If delivery_next says WAITING_DECISION, ask me for a decision or use delivery_decide only when I already gave one. Do not push or create an MR until delivery_next reaches CLOSE.`);
 		},
 	});
 
@@ -598,7 +769,15 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 		description: "Show delivery state machine status",
 		handler: async (_args, ctx) => {
 			reconstruct(ctx);
-			ctx.ui.notify(formatState(state), "info");
+			ctx.ui.notify(shouldShowSummary(state) ? formatDeliverySummary(state, ctx) : formatState(state), "info");
+		},
+	});
+
+	pi.registerCommand("delivery-summary", {
+		description: "Show delivery phase counts and session/subagent usage summary",
+		handler: async (_args, ctx) => {
+			reconstruct(ctx);
+			ctx.ui.notify(formatDeliverySummary(state, ctx), "info");
 		},
 	});
 
@@ -619,6 +798,7 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 		promptSnippet: "Start a controlled implement-verify-review-close-retro delivery workflow",
 		promptGuidelines: [
 			"Use delivery_start when the user asks to deliver a task through the state-machine workflow.",
+			"Before implementation, unless this is the same task or an amended requirement, ensure repo work happens in a dedicated git worktree created from latest main; for non-git/non-repo tasks, record why this is not applicable.",
 			"After delivery_start, use delivery_next before launching each subagent and delivery_report after each subagent returns.",
 			"Pass only details.next.childPrompt to subagents; parent-only launch/report instructions stay with the orchestrator.",
 		],
@@ -628,6 +808,7 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 			state.active = true;
 			state.task = params.task;
 			state.artifactDir = createArtifactDir(ctx.cwd, params.task);
+			state.usageAtStart = collectSessionUsage(ctx);
 			state.maxRepairRounds = params.maxRepairRounds ?? 3;
 			state.phase = "IMPLEMENT";
 			state.verifyRound = 1;
@@ -653,7 +834,8 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 		parameters: EMPTY_PARAMS,
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
 			updateUi(ctx, state);
-			return { content: [{ type: "text", text: formatState(state) }], details: { state: cloneState(state), next: nextAction(state) } };
+			const text = shouldShowSummary(state) ? formatDeliverySummary(state, ctx) : formatState(state);
+			return { content: [{ type: "text", text }], details: { state: cloneState(state), next: nextAction(state) } };
 		},
 	});
 
@@ -664,7 +846,8 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 		promptSnippet: "Advance delivery workflow after a subagent result",
 		promptGuidelines: [
 			"Use delivery_report immediately after each delivery subagent finishes, with verdict and evidence summary.",
-			"For verification and review failures, delivery_report moves to WAITING_DECISION; ask the user/parent before repair when required.",
+			"For VERIFY/REVIEW failures still within the original task or accepted plan, pass recommendedDecision='repair' so the state machine routes back to IMPLEMENT automatically.",
+			"Ask the user/parent before repair only when the fix would change scope, conflict with the plan, require product judgment, exceed max rounds, or needs accept-risk/stop/defer.",
 		],
 		parameters: REPORT_PARAMS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -674,7 +857,8 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 			transitionAfterReport(state, params as { phase: Phase; verdict?: Verdict; summary: string; artifact?: string; recommendedDecision?: Decision });
 			persist();
 			updateUi(ctx, state);
-			return { content: [{ type: "text", text: formatState(state) }], details: { state: cloneState(state), next: nextAction(state) } };
+			const text = shouldShowSummary(state) ? formatDeliverySummary(state, ctx) : formatState(state);
+			return { content: [{ type: "text", text }], details: { state: cloneState(state), next: nextAction(state) } };
 		},
 	});
 
@@ -705,7 +889,21 @@ export default function deliveryStateMachine(pi: ExtensionAPI) {
 		parameters: EMPTY_PARAMS,
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
 			updateUi(ctx, state);
-			return { content: [{ type: "text", text: formatState(state) }], details: { state: cloneState(state), next: nextAction(state) } };
+			const text = shouldShowSummary(state) ? formatDeliverySummary(state, ctx) : formatState(state);
+			return { content: [{ type: "text", text }], details: { state: cloneState(state), next: nextAction(state) } };
+		},
+	});
+
+	pi.registerTool({
+		name: "delivery_summary",
+		label: "Delivery Summary",
+		description: "Summarize delivery phase counts and current session/subagent usage.",
+		promptSnippet: "Summarize delivery workflow phase counts and usage",
+		promptGuidelines: ["Use delivery_summary when the user asks for delivery phase counts, summary report, or overall delivery cost."],
+		parameters: EMPTY_PARAMS,
+		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+			updateUi(ctx, state);
+			return { content: [{ type: "text", text: formatDeliverySummary(state, ctx) }], details: { state: cloneState(state), usage: collectSessionUsage(ctx) } };
 		},
 	});
 

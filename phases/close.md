@@ -1,12 +1,13 @@
 ---
 phase: CLOSE
-agent: gitlab-mr-create
+agent: delegate
+model: global.anthropic.claude-haiku-4-5-20251001-v1:0
 thinking: low
 ---
 
 ## Orchestrator instruction
 
-Launch gitlab-mr-create only if final verification passed and final review has no blockers.
+Launch delegate with the configured lightweight model only if verification passed and review has no blockers.
 
 ## Child prompt
 
@@ -19,10 +20,10 @@ Instructions:
 - Proceed only if final verification passed and final review has no blockers.
 - Inspect repository instructions.
 - Run fast CI-equivalent local verification for changed areas after the final code change.
-- Commit, push, and create an MR/PR when applicable.
+- Commit only relevant files, push the branch, and create an MR/PR when applicable.
 - For non-repo or no-diff tasks, close without push/MR.
 - Remote CI does not need to finish before close unless the user explicitly asks.
-- Report MR/PR link and checks, or explain why no MR/PR was needed.
+- Report MR/PR link, branch, commit, and checks; or explain why no MR/PR was needed.
 - If no MR/PR is needed for a non-repo or no-diff task, treat close as PASS and explain why in the summary.
 
 Before close, produce a close-readiness checklist:

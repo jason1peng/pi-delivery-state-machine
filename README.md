@@ -6,6 +6,7 @@ Pi extension for parent-controlled delivery orchestration.
 
 - `/deliver <task>` — start the state machine and prompt the parent agent to orchestrate subagents.
 - `/delivery-status` — show current state.
+- `/delivery-summary` — show phase execution counts and session/subagent usage summary.
 - `/delivery-reset` — reset to idle.
 
 ## Tools
@@ -15,13 +16,18 @@ Pi extension for parent-controlled delivery orchestration.
 - `delivery_report` — report a completed phase and advance the state machine.
 - `delivery_decide` — apply a parent/user decision for a pending blocker.
 - `delivery_status` — inspect state.
+- `delivery_summary` — summarize phase counts and session/subagent usage.
 - `delivery_reset` — reset state.
 
 ## States
 
-`IMPLEMENT -> VERIFY -> REVIEW -> FINAL_VERIFY -> FINAL_REVIEW -> CLOSE -> RETRO -> DONE`
+`IMPLEMENT -> VERIFY -> REVIEW -> CLOSE -> RETRO -> DONE`
 
-Failures move to `WAITING_DECISION`, then the parent chooses:
+For new repository tasks, implementation should happen in a dedicated git worktree created from latest `main`, unless the delivery is continuing the same task or amending its requirement. Non-git/non-repo tasks should record why the worktree policy is not applicable. The delivery status line includes the current working branch when the current cwd is inside a git worktree.
+
+`VERIFY` or `REVIEW` failures that are still within the original task or accepted plan should be reported with `recommendedDecision: repair`; the machine then routes back to `IMPLEMENT` automatically with the pending issue attached. `IMPLEMENT` is the only writer phase: it can perform the original task, address verifier findings, or fix accepted review blockers.
+
+Failures move to `WAITING_DECISION` only when repair would change scope, conflict with the plan, require product judgment, exceed max repair rounds, or needs an explicit parent/user choice:
 
 - `repair`
 - `stop`
@@ -29,7 +35,7 @@ Failures move to `WAITING_DECISION`, then the parent chooses:
 - `continue`
 - `defer`
 
-Repair states are bounded by `maxRepairRounds`.
+Repair loops are bounded by `maxRepairRounds`.
 
 ## Guards
 
@@ -52,9 +58,11 @@ Delivery state-machine tools are hardcoded in `index.ts` and are intended for th
 
 Phase setup lives in `phases/*.md`, similar to pi agent-style config files. Each runnable phase markdown file defines its subagent name, optional model/thinking/context settings, parent orchestration instruction, and child prompt. `phase-config.ts` only loads and renders those files. Common child workflow instructions, such as returning results to the parent and not calling `delivery_report`, are appended centrally from `index.ts`. Parent `delivery_report` instructions are hardcoded state-machine behavior in `index.ts`.
 
-Phase files do not configure subagent tools. Subagent tool availability comes from the actual agent definition used by the subagent launcher. This repo includes `.pi/agents/fresh-verifier.md` as the project-scoped verifier used by verification phases. If another child should not have delivery tools, configure that in the child agent definition, for example with dedicated delivery agents such as `delivery-worker` or `delivery-verifier`.
+Phase files do not configure subagent tools. Subagent tool availability comes from the actual agent definition used by the subagent launcher. Verification phases use the `fresh-verifier` agent, which should be installed as a user-scoped agent such as `~/.pi/agent/agents/fresh-verifier.md`. If another child should not have delivery tools, configure that in the child agent definition, for example with dedicated delivery agents such as `delivery-worker` or `delivery-verifier`.
 
 `delivery_next` returns `details.next.childPrompt` for the subagent. `details.next.prompt` mirrors the same child prompt for compatibility; parent-only instructions are kept in `details.next.orchestratorInstruction` and hardcoded `details.next.reportInstruction`.
+
+`delivery_summary` reports completed phase counts from state-machine history. It also estimates usage by reading the current parent session JSONL plus subagent session JSONL files under the matching subagent session directory. When a delivery was started after this feature existed, it also reports usage since `delivery_start`; otherwise it reports current session totals only. When a delivery reaches `DONE`, `delivery_report`, `delivery_next`, and `delivery_status` show this summary automatically.
 
 Phase markdown format:
 

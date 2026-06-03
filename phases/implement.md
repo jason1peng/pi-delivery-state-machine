@@ -15,9 +15,12 @@ Implement this delivery phase as the sole writer.
 Task:
 {{task}}
 
+Current implementation focus:
+{{pendingIssueInstruction}}
+
 Instructions:
 - Inspect repository instructions before editing.
-- Make minimal code/test changes for the task.
+- Make minimal code/test changes for the task or pending verify/review issue.
 - Run focused tests and relevant fast checks.
 - Do not push, create a branch for review, or create an MR/PR.
 - Report changed files plus concise evidence.
