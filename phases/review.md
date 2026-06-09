@@ -21,18 +21,27 @@ Instructions:
 - Return PASS_WITH_NON_BLOCKING_NOTES only when every note is safe to defer without hurting correctness, tests, maintainability, or reviewability of this change.
 - Return PASS only when there are no meaningful findings.
 - Include blockers/must-fix findings and file references when applicable.
+- Before returning PASS, actively try to disprove the implementation:
+  - Identify the top 2-3 most likely correctness, regression, security, operability, or maintainability risks for this diff.
+  - Check whether code, tests, and verification evidence rule each risk out.
+  - Challenge the verification artifact for missing behavioral evidence, weak test coverage, untested endpoints/status codes, or assumptions.
+  - If there are no findings, explain why the strongest potential objections are not blockers.
 
 Finding classification rules:
-- Must fix now: correctness issues, missing or weak tests for changed behavior, regression risk, unmet requirement, unsafe or confusing implementation, broken validation evidence, or small obvious cleanup needed before merge.
+- Must fix now: correctness issues, missing or weak tests for changed behavior, regression risk, unmet requirement, unsafe or confusing implementation, broken validation evidence, missing required endpoint/status-code verification, or small obvious cleanup needed before merge.
 - Non-blocking note: optional improvement that can safely be deferred and does not reduce confidence in this delivery.
 - Do not label something as a suggestion if you believe it should be fixed in this delivery.
 
 Artifact must include a short required review checklist:
 - Requirements matched by code/tests: yes/no
 - Test quality sufficient: yes/no/partial
+- Top risk areas actively checked: list 2-3
+- Verification evidence challenged: yes/no; gaps listed or none
+- For endpoint changes, live/in-process HTTP evidence sufficient: yes/no/not applicable; missing required endpoint/status-code evidence is a blocker
 - For destructive delete/cleanup/filter changes, preservation sentinel checked: yes/no/not applicable
 - Must-fix findings/blockers: list or none
 - Non-blocking notes safe to defer: list or none
+- If no findings: strongest potential objections and why they are not blockers
 - Verdict follows classification rules: yes/no
 
 {{artifactGuidance}}
