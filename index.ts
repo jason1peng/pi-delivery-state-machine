@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { PHASE_CONFIG, type RunnablePhase } from "./phase-config";
+import { PHASE_CONFIG, type LaunchConfig, type RunnablePhase } from "./phase-config";
 
 type Phase =
 	| "IDLE"
@@ -81,12 +81,17 @@ interface DeliveryState {
 	updatedAt: number;
 }
 
+interface ChildLaunch extends LaunchConfig {
+	childPrompt: string;
+}
+
 interface NextAction {
 	phase: Phase;
 	agent?: string;
 	model?: string;
 	thinking?: string;
 	context?: string;
+	parallel?: ChildLaunch[];
 	prompt: string;
 	childPrompt: string;
 	orchestratorInstruction: string;
@@ -385,8 +390,41 @@ Common workflow instruction:
 - Return your result and evidence to the parent/orchestrator.
 - Do not call delivery_report; the parent/orchestrator will call delivery_report to advance the workflow after you finish.`;
 
-function reportInstructionForPhase(phase: RunnablePhase): string {
+const PHASE_ARTIFACT_STEMS: Record<RunnablePhase, string> = {
+	IMPLEMENT: "01-implementation",
+	VERIFY: "02-verification",
+	REVIEW: "03-review",
+	CLOSE: "04-close",
+	RETRO: "05-retro",
+};
+
+function slugifyLaunch(launch: LaunchConfig): string {
+	return [launch.agent, launch.model, launch.thinking, launch.context]
+		.filter(Boolean)
+		.join("-")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "") || "child";
+}
+
+function parallelChildPrompt(basePrompt: string, state: DeliveryState, launch: LaunchConfig, index: number, total: number): string {
+	if (!isRunnablePhase(state.phase)) return basePrompt;
+	const childNumber = String(index + 1).padStart(2, "0");
+	const artifactName = `${PHASE_ARTIFACT_STEMS[state.phase]}-${childNumber}-${slugifyLaunch(launch)}.md`;
+	const artifactPath = state.artifactDir ? path.join(state.artifactDir, artifactName) : artifactName;
+	return `${basePrompt}
+
+Parallel phase instruction:
+- You are child ${index + 1}/${total} for phase ${state.phase}; work independently from the other parallel child outputs.
+- Use or return this unique artifact path for your result: ${artifactPath}.
+- Do not write to the generic phase artifact path such as ${PHASE_ARTIFACT_STEMS[state.phase]}.md; the parent/orchestrator may use that for the aggregate phase report.`;
+}
+
+function reportInstructionForPhase(phase: RunnablePhase, parallelCount = 1): string {
 	const verdictGuidance = phase === "VERIFY" ? " and verdict PASS/FAIL/INCONCLUSIVE" : "";
+	if (parallelCount > 1) {
+		return `After all ${parallelCount} children complete, parent/orchestrator aggregates their findings and calls delivery_report once with phase ${phase}${verdictGuidance}. For REVIEW, report FAIL with recommendedDecision=repair if any reviewer identifies a must-fix finding.`;
+	}
 	return `After the child completes, parent/orchestrator calls delivery_report with phase ${phase}${verdictGuidance}.`;
 }
 
@@ -422,14 +460,20 @@ function nextAction(state: DeliveryState): NextAction {
 	const config = PHASE_CONFIG[state.phase];
 	const context = phasePromptContext(state);
 	const childPrompt = `${config.childPrompt(context)}${CHILD_PROMPT_FOOTER}`;
+	const parallelLaunches = config.parallel?.length ? config.parallel : undefined;
+	const parallel = parallelLaunches?.map((launch, index, launches) => ({
+		...launch,
+		childPrompt: parallelChildPrompt(childPrompt, state, launch, index, launches.length),
+	}));
 	const orchestratorInstruction = [worktreePolicyInstruction(state), config.orchestratorInstruction(context)].filter(Boolean).join(" ");
-	const reportInstruction = reportInstructionForPhase(state.phase);
+	const reportInstruction = reportInstructionForPhase(state.phase, parallel?.length ?? 1);
 	return {
 		phase: state.phase,
 		agent: config.agent,
 		model: config.model,
 		thinking: config.thinking,
 		context: config.context,
+		parallel,
 		prompt: childPrompt,
 		childPrompt,
 		orchestratorInstruction,
@@ -440,12 +484,15 @@ function nextAction(state: DeliveryState): NextAction {
 function formatNextAction(state: DeliveryState): string {
 	const action = nextAction(state);
 	if (!isRunnablePhase(state.phase)) return action.orchestratorInstruction;
-	const launch = [
-		`agent=${action.agent}`,
-		action.model ? `model=${action.model}` : undefined,
-		action.thinking ? `thinking=${action.thinking}` : undefined,
-		action.context ? `context=${action.context}` : undefined,
+	const launchOne = (launch: { agent?: string; model?: string; thinking?: string; context?: string }) => [
+		`agent=${launch.agent}`,
+		launch.model ? `model=${launch.model}` : undefined,
+		launch.thinking ? `thinking=${launch.thinking}` : undefined,
+		launch.context ? `context=${launch.context}` : undefined,
 	].filter(Boolean).join(", ");
+	const launch = action.parallel?.length
+		? `parallel (${action.parallel.length}): ${action.parallel.map(launchOne).join(" | ")}`
+		: launchOne(action);
 	return [
 		`orchestrator: ${action.orchestratorInstruction}`,
 		`launch: ${launch}`,

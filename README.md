@@ -58,11 +58,11 @@ Delivery state-machine tools are hardcoded in `index.ts` and are intended for th
 
 The `/deliver` bootstrap prompt lives in `prompts/deliver.md` so parent/orchestrator instructions are easy to review and edit. It supports placeholders such as `{{task}}` and `{{artifactDir}}`.
 
-Phase setup lives in `phases/*.md`, similar to pi agent-style config files. Each runnable phase markdown file defines its subagent name, optional model/thinking/context settings, parent orchestration instruction, and child prompt. `phase-config.ts` only loads and renders those files. Common child workflow instructions, such as returning results to the parent and not calling `delivery_report`, are appended centrally from `index.ts`. Parent `delivery_report` instructions are hardcoded state-machine behavior in `index.ts`.
+Phase setup lives in `phases/*.md`, similar to pi agent-style config files. Each runnable phase markdown file defines its primary subagent name, optional model/thinking/context settings, parent orchestration instruction, and child prompt. Additional parallel launches are configured separately in `phase-parallel.json`, keyed by phase. `phase-config.ts` only loads and renders those files. Common child workflow instructions, such as returning results to the parent and not calling `delivery_report`, are appended centrally from `index.ts`. Parent `delivery_report` instructions are hardcoded state-machine behavior in `index.ts`.
 
 Phase files do not configure subagent tools. Subagent tool availability comes from the actual agent definition used by the subagent launcher. Verification phases use the `fresh-verifier` agent, which should be installed as a user-scoped agent such as `~/.pi/agent/agents/fresh-verifier.md`. If another child should not have delivery tools, configure that in the child agent definition, for example with dedicated delivery agents such as `delivery-worker` or `delivery-verifier`.
 
-`delivery_next` returns `details.next.childPrompt` for the subagent. `details.next.prompt` mirrors the same child prompt for compatibility; parent-only instructions are kept in `details.next.orchestratorInstruction` and hardcoded `details.next.reportInstruction`.
+`delivery_next` returns `details.next.childPrompt` for single-child phases. `details.next.prompt` mirrors the same child prompt for compatibility; parent-only instructions are kept in `details.next.orchestratorInstruction` and hardcoded `details.next.reportInstruction`. When `phase-parallel.json` defines launches for a phase, `delivery_next` also returns `details.next.parallel` containing exactly those configured launches; the phase's primary agent is used only as the single-child fallback when no parallel config exists. Each parallel entry has a unique child prompt and artifact path instruction. The parent should launch all entries concurrently, save child artifacts separately, and call `delivery_report` once with the aggregate result.
 
 `delivery_summary` reports completed phase counts from state-machine history. It also estimates usage by reading the current parent session JSONL plus subagent session JSONL files under the matching subagent session directory. When a delivery was started after this feature existed, it also reports usage since `delivery_start`; otherwise it reports current session totals only. When a delivery reaches `DONE`, `delivery_report`, `delivery_next`, and `delivery_status` show this summary automatically.
 
@@ -84,6 +84,24 @@ Parent-only launch instruction.
 Prompt passed to the subagent. Supports placeholders such as `{{task}}`, `{{artifactGuidance}}`, `{{verifyRound}}`, and `{{maxRepairRounds}}`.
 
 ```
+
+Parallel launch config format (`phase-parallel.json`):
+
+```json
+{
+  "REVIEW": [
+    {
+      "agent": "reviewer"
+    },
+    {
+      "agent": "reviewer",
+      "model": "openai/gpt-5.5"
+    }
+  ]
+}
+```
+
+When a phase is present in `phase-parallel.json`, the configured entries replace the phase's primary launch list for that phase. Add every child you want to launch, including a default-model reviewer if desired. To launch multiple identical children, add multiple entries. Entries support `agent`, `model`, `thinking`, and `context`.
 
 The phase prompts ask subagents to keep artifacts scan-friendly:
 

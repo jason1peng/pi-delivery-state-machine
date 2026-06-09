@@ -5,6 +5,9 @@
   "keywords": [
     "pi-package"
   ],
+  "scripts": {
+    "test": "NODE_PATH=${NODE_PATH:-$HOME/.pi/agent/npm/node_modules} bun tests/delivery-state-machine.test.ts"
+  },
   "pi": {
     "extensions": [
       "./index.ts"

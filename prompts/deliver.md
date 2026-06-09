@@ -11,10 +11,11 @@ Start by calling `delivery_status`, then `delivery_next`.
 Before implementation, unless this is the same task or an amended requirement, ensure repo work happens in a dedicated git worktree created from latest `main`. If this is non-git/non-repo work, record why the policy is not applicable.
 
 For each returned phase:
-- Launch the requested subagent using `details.next.agent/model/thinking/context`.
-- Pass only `details.next.childPrompt` to the child. `details.next.prompt` mirrors the same value for compatibility.
+- If `details.next.parallel` is present, launch all listed children in parallel using each entry's `agent/model/thinking/context` and unique `childPrompt`; save each child artifact separately, then aggregate all child outputs before calling `delivery_report` once for the phase.
+- Otherwise, launch the requested subagent using `details.next.agent/model/thinking/context`.
+- Pass only `details.next.childPrompt` to the child for single-child phases. `details.next.prompt` mirrors the same value for compatibility.
 - Save phase artifacts under the artifact directory.
-- After each child finishes, call `delivery_report` with its verdict, evidence summary, and artifact reference.
+- After each single child finishes, or after all parallel children finish, call `delivery_report` with the aggregate verdict, evidence summary, and artifact reference(s).
 
 For `VERIFY`/`REVIEW` failures still within the original task or accepted plan, call `delivery_report` with `recommendedDecision=repair` so the state machine routes back to `IMPLEMENT` automatically.
 

@@ -5,11 +5,11 @@ agent: reviewer
 
 ## Orchestrator instruction
 
-Launch the existing reviewer agent for a read-only current-diff review.
+Launch both configured reviewer agents in parallel for independent read-only current-diff reviews. Aggregate both results before reporting the REVIEW phase; if either reviewer finds a must-fix issue, report REVIEW as FAIL with recommendedDecision=repair.
 
 ## Child prompt
 
-Review the current diff for this task. Be read-only: do not edit source files.
+Review the current diff for this task independently. Be read-only: do not edit source files.
 
 Task:
 {{task}}
