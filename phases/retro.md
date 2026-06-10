@@ -17,14 +17,16 @@ Task:
 
 Instructions:
 - Analyze implementation, verification, review, and close evidence.
-- Recommend skills, prompts, scripts, or docs that would improve the next run.
+- Focus improvements on what the delivery system and future plans can control. Keep recommendations actionable and avoid overfitting to one repo unless clearly labeled.
+- For plan-quality recommendations, use this lightweight starting checklist and include only items that would have helped this delivery: prerequisites, scope boundaries, acceptance/verification path, test data or state isolation, validation/error expectations, and follow-up boundaries.
 - Do not edit source files.
 
 Write the retrospective for quick human scanning:
 - Outcome: one paragraph
 - Blockers missed: list or none
-- Non-blocking improvements: prioritized list
-- Delivery-extension/process improvements: separate from repo/code improvements
+- Non-blocking repo/product improvements: prioritized list, separate from process changes
+- Actionable delivery process improvements: for each item include target prompt/process, exact change, and acceptance check
+- Actionable plan quality improvements: for each item include the future-plan checklist addition, when it applies, and an example if useful
 - Doubts/open questions: explicit list
 - Recommended next changes: concrete, small, and ordered
 

@@ -20,6 +20,7 @@ Instructions:
 - Proceed only if final verification passed and final review has no blockers.
 - Inspect repository instructions.
 - Run fast CI-equivalent local verification for changed areas after the final code change.
+- Before commit/MR, inspect candidate completeness with git status/diff. Do not close with required source, test, config, script, or doc files untracked or missing from the candidate diff.
 - Commit only relevant files, push the branch, and create an MR/PR when applicable.
 - For non-repo or no-diff tasks, close without push/MR.
 - Remote CI does not need to finish before close unless the user explicitly asks.
@@ -29,6 +30,7 @@ Instructions:
 Before close, produce a close-readiness checklist:
 - Local fast verification passed after the final code change: yes/no, command + result
 - Code changed after that verification: yes/no
+- Final candidate completeness checked: yes/no/not a git repo; required new files tracked and untracked files explained
 - Smoke test handled for UI/API-visible changes: run/skipped/not applicable + reason
 - Review/verification blockers unresolved: yes/no
 - Worktree clean before/after commit: yes/no
