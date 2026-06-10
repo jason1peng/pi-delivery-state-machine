@@ -18,22 +18,26 @@ Task:
 {{task}}
 
 Instructions:
-- Verify behavior independently against the requirements.
-- For server/API endpoint additions or route/auth/status-code changes:
-  - Prefer starting the app locally and validating real HTTP routes with `curl`, HTTPie, or an equivalent CLI client.
-  - Exercise at least one success path and one relevant failure path for each new or changed route family.
-  - If live HTTP probing is not feasible, use the framework's in-process HTTP test client and explicitly state why live HTTP was skipped, which routes/status codes/headers were exercised, and why that evidence is equivalent enough for this repo.
+- Verify behavior independently against the requirements and candidate diff.
+- Identify the externally observable behavior and the real consumer path that should observe the change, such as a CLI command, HTTP route, UI flow, background job, SDK call, tool call, message handler, or generated artifact. Exercise that path end-to-end when feasible.
+- Treat internal state inspection, setup endpoint checks, database rows, config files, logs, mocks, and source-code shape as supporting evidence, not sufficient proof of behavioral correctness unless the task is explicitly internal-only.
+- For setup, configuration, or control-plane changes, verify the write/configuration operation and the downstream runtime/data-plane behavior that consumes it.
+- For scoped state or isolation-sensitive changes involving request context, identity, tenancy, sessions, caches, feature flags, test IDs, or other keys, test at least two distinct scopes when feasible, interleave calls across scopes, include a missing/default/no-context case when relevant, and assert each scope sees only its own data or behavior.
+- For server/API endpoint additions or route/auth/status-code changes, prefer live HTTP validation with `curl`, HTTPie, or an equivalent CLI client. Exercise at least one success path and one relevant failure path for each changed route family. If live HTTP probing is not feasible, use the framework's in-process HTTP test client and state why that evidence is equivalent enough.
 - For other server/API changes, run the app and call affected endpoints when feasible.
 - For frontend changes, use Playwright/browser evidence when feasible.
 - For bug fixes, compare before/after behavior when feasible.
+- If end-to-end execution is blocked, report the exact blocker, gather the closest equivalent evidence, and clearly mark the residual risk.
 
 Artifact must include a short required verification checklist:
 - Diff inspected: yes/no
+- Requirement and consumer path identified: yes/no; include path or why not applicable
 - Independent focused checks run: command + pass/fail
-- New/changed HTTP endpoints probed by live HTTP or in-process HTTP client: yes/no/not applicable; include routes, headers, expected status, and actual status
-- If live HTTP probing was skipped for endpoint changes: reason and residual risk, or not applicable
-- Source-only audit/grep done when relevant: yes/no/not applicable; prefer git grep or exclude build/node_modules/reports/generated output
-- Behavior verified against requirements: yes/no
+- Behavioral evidence gathered through the real consumer path: yes/no/not applicable; include result
+- Setup/config/control-plane verified through downstream runtime behavior when relevant: yes/no/not applicable
+- Isolation/scoping/leakage checked when relevant: yes/no/not applicable; include scopes and no/default-scope result
+- New/changed HTTP endpoints probed by live HTTP or in-process HTTP client when relevant: yes/no/not applicable; include routes, headers, expected status, and actual status
+- Source-only or internal-state-only verification used: yes/no; if yes, explain why sufficient or list residual risk
 - Blockers: list or none
 - Non-blocking notes: list or none
 
