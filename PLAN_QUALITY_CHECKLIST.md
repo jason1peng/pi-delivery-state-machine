@@ -8,6 +8,8 @@ Use this lightweight checklist when writing or reviewing a delivery plan. It is 
 - What must not change?
 - What compatibility or legacy behavior must be preserved?
 - What is explicitly follow-up or out of scope?
+- For cleanup, revert, or existing-MR work, what is the intended review base or net diff target?
+- Are there protected files or surfaces that must stay zero-diff versus that base?
 
 ## 2. Local prerequisites
 
@@ -15,6 +17,7 @@ Use this lightweight checklist when writing or reviewing a delivery plan. It is 
 - Required environment variables or local secrets/dummies
 - Required generated assets or dependency install steps
 - Known local boot blockers or setup quirks
+- If docs/config/devstack advertise an endpoint, port, profile, or run command, how will the plan prove that runtime mode actually starts the advertised behavior?
 
 ## 3. Acceptance and verification path
 
@@ -22,6 +25,7 @@ Use this lightweight checklist when writing or reviewing a delivery plan. It is 
 - What real consumer/user path should be exercised, not just internal state?
 - What focused tests or commands should run?
 - When is source-only or mock-only evidence sufficient, if ever?
+- For cleanup or preservation work, which surfaces need behavioral checks versus zero-diff preservation checks?
 
 ## 4. Test data, state, and isolation
 

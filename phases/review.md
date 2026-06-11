@@ -17,6 +17,7 @@ Task:
 Instructions:
 - Inspect verification evidence and code.
 - Inspect candidate completeness with git status/diff when working in a git repository. Required source, test, config, script, or doc files that are untracked or missing from the candidate diff are must-fix findings unless their exclusion is explicitly justified in the evidence.
+- For cleanup, revert, or existing-MR work, check the intended review base and distinguish changed surfaces from protected/preserved surfaces.
 - Classify findings by whether they must be fixed in this delivery.
 - Return FAIL if any finding should be fixed before close/MR, even if it is small or phrased as a suggestion.
 - Return PASS_WITH_NON_BLOCKING_NOTES only when every note is safe to defer without hurting correctness, tests, maintainability, or reviewability of this change.
@@ -36,6 +37,7 @@ Finding classification rules:
 Artifact must include a short required review checklist:
 - Requirements matched by code/tests: yes/no
 - Candidate completeness/trackedness checked: yes/no/not a git repo; blockers listed or none
+- Scope mapping checked when relevant: changed surfaces reviewed; protected surfaces preserved by zero-diff/sentinel check
 - Test quality sufficient: yes/no/partial
 - Top risk areas actively checked: list 2-3
 - Verification evidence challenged: yes/no; gaps listed or none
