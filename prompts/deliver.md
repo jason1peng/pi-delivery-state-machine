@@ -15,6 +15,8 @@ For each returned phase:
 - Otherwise, launch the requested subagent using `details.next.agent/model/thinking/context`.
 - Pass only `details.next.childPrompt` to the child for single-child phases. `details.next.prompt` mirrors the same value for compatibility.
 - Save phase artifacts under the artifact directory.
+- Before calling `delivery_report`, confirm each expected artifact exists, is non-empty, and starts with a verdict/result line. If a child returned inline output but did not write the expected artifact, save that output to the artifact path yourself.
+- Do not report a phase as `PASS` when required child evidence is missing, stale, or unavailable; report `FAIL` with the artifact blocker instead, or `INCONCLUSIVE` for verification when evidence cannot prove pass/fail.
 - After each single child finishes, or after all parallel children finish, call `delivery_report` with the aggregate verdict, evidence summary, and artifact reference(s).
 
 For `VERIFY`/`REVIEW` failures still within the original task or accepted plan, call `delivery_report` with `recommendedDecision=repair` so the state machine routes back to `IMPLEMENT` automatically.
