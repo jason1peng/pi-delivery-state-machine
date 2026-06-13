@@ -19,6 +19,18 @@ Pi extension for parent-controlled delivery orchestration.
 - `delivery_summary` — summarize phase counts and session/subagent usage.
 - `delivery_reset` — reset state.
 
+## Setup
+
+The `VERIFY` phase launches a user-scoped subagent named `fresh-verifier`. From the repo root, install the bundled agent before using `/deliver`:
+
+```bash
+mkdir -p ~/.pi/agent/agents
+cp agents/fresh-verifier.md ~/.pi/agent/agents/fresh-verifier.md
+rm -f ~/.agents/fresh-verifier.md # remove legacy duplicate if present
+```
+
+The bundled verifier is instructed to be read-only for project/source files. It can run validation commands and write configured verification artifacts, but it should not edit the candidate diff or run destructive git/filesystem commands.
+
 ## States
 
 `IMPLEMENT -> VERIFY -> REVIEW -> CLOSE -> RETRO -> DONE`
@@ -60,7 +72,7 @@ The `/deliver` bootstrap prompt lives in `prompts/deliver.md` so parent/orchestr
 
 Phase setup lives in `phases/*.md`, similar to pi agent-style config files. Each runnable phase markdown file defines its primary subagent name, optional model/thinking/context settings, parent orchestration instruction, and child prompt. Additional parallel launches are configured separately in `phase-parallel.json`, keyed by phase. `phase-config.ts` only loads and renders those files. Common child workflow instructions, such as returning results to the parent and not calling `delivery_report`, are appended centrally from `index.ts`. Parent `delivery_report` instructions are hardcoded state-machine behavior in `index.ts`.
 
-Phase files do not configure subagent tools. Subagent tool availability comes from the actual agent definition used by the subagent launcher. Verification phases use the `fresh-verifier` agent, which should be installed as a user-scoped agent such as `~/.pi/agent/agents/fresh-verifier.md`. If another child should not have delivery tools, configure that in the child agent definition, for example with dedicated delivery agents such as `delivery-worker` or `delivery-verifier`.
+Phase files do not configure subagent tools. Subagent tool availability comes from the actual agent definition used by the subagent launcher. Verification phases use the `fresh-verifier` agent, installed from `agents/fresh-verifier.md` into `~/.pi/agent/agents/fresh-verifier.md`. If another child should not have delivery tools, configure that in the child agent definition, for example with dedicated delivery agents such as `delivery-worker` or `delivery-verifier`.
 
 `delivery_next` returns `details.next.childPrompt` for single-child phases. `details.next.prompt` mirrors the same child prompt for compatibility; parent-only instructions are kept in `details.next.orchestratorInstruction` and hardcoded `details.next.reportInstruction`. When `phase-parallel.json` defines launches for a phase, `delivery_next` also returns `details.next.parallel` containing exactly those configured launches; the phase's primary agent is used only as the single-child fallback when no parallel config exists. Each parallel entry has a unique child prompt and artifact path instruction. The parent should launch all entries concurrently, save child artifacts separately, and call `delivery_report` once with the aggregate result.
 
